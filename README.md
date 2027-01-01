@@ -160,6 +160,49 @@ from <https://www.un4seen.com/>, or take them from the
 loaded dynamically at runtime (`LoadLibrary`), so there are no build-time
 dependencies.
 
+## tinyasr-chat
+
+Binary: `cli/target/release/tinyasr-chat.exe` (next to `tinyasr-cli.exe`).
+
+Talk to a local llama-server over your voice: captures the microphone (or the
+system mix / loopback), transcribes live with the tinyasr library, and sends
+each **finished sentence** — detected at the end of a turn (the model's
+end-of-turn head, a ~0.75 s pause, or 3 s of silence) — to the server's
+`/v1/chat/completions` endpoint, printing the reply as soon as it arrives.
+Conversation history is kept (system prompt + last turns), so the model sees
+the chat, not isolated sentences. Capture keeps running while the server is
+thinking; Ctrl+C stops.
+
+```bash
+# Chat over the microphone with a llama-server on the LAN
+tinyasr/cli/target/release/tinyasr-chat.exe \
+  -m tinyasr/models/en-es-it-pt.tzf.gz -l en \
+  --server http://192.168.1.238:8081
+
+# With a system prompt and a specific device
+ tinyasr-chat.exe -m <model> -l en --server http://192.168.1.238:8081 \
+  --system "You are a concise assistant. Answer briefly." -d 41
+
+# Transcribe only (no sending) — useful to check the mic/device first
+tinyasr-chat.exe -m <model> -l en --server http://x:8081 --no-send
+```
+
+Options: `-m/--model` (required), `-l/--lang` (default `en`), `--server` (required,
+`http://host:port`), `--api-key` (sent as `Authorization: Bearer <key>` on every request —
+for llama-server started with `--api-key` / `--api-key-file`), `--no-tools` (disable sending
+the server's built-in tools), `--model-name` (llama-server model name sent in the request; if unset,
+the first model served by the server is used automatically — llama.cpp's model router rejects
+requests without an explicit model, so the field is never omitted; the ASR model is never used
+as this name), `--mic`/`--loopback`,
+`--list-devices` (list audio devices), `--list-server-models` (list models the
+llama server serves, via `/v1/models`),
+`-d/--device` (device index; by default an enabled microphone is picked automatically), `--system`,
+`--max-history` (default 20), `--no-send`, `--beam`, `--threads`, `-h/--help`.
+
+Requires `bass.dll` and `basswasapi.dll` next to the executable (same as
+tinyasr-capture). The recognizer model needs `silero_vad.onnx`(.gz) beside it
+(same as tinyasr-cli).
+
 ## Reference audio (benchmark)
 
 LibriSpeech `test-clean` (from OpenSLR / huggingface `openslr/librispeech_asr`):
