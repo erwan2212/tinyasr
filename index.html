@@ -33,6 +33,7 @@ label.file input { display: none; }
 #out { unicode-bidi: plaintext; text-align: start; /* Persian lines right-to-left, each line by its own text */ background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-height: 200px;
        max-height: 60vh; overflow-y: auto; font-size: 17px; line-height: 1.6; white-space: pre-wrap; }
 .tail { color: var(--muted); }
+.hint { color: var(--muted); font-size: 13px; margin: -4px 0 10px; max-width: 70ch; }
 .w.click { cursor: pointer; border-radius: 3px; }
 .w.now { background: var(--hl); }
 .empty { color: var(--faint); font-size: 15px; }
@@ -45,19 +46,22 @@ progress { width: 160px; height: 8px; vertical-align: middle; }
   <div class="sub">Speech recognition running in this page (WebAssembly): no audio leaves the device.
     <a href="https://github.com/dkaraush/tinyasr">tinyasr</a></div>
   <div class="bar">
-    <button id="mic" class="primary" disabled>● Record</button>
-    <button id="loop" hidden disabled>Capture audio…</button>
+    <button id="mic" class="primary" disabled>🎤 Record microphone</button>
+    <button id="loop" hidden disabled>🔊 Capture playing audio…</button>
     <select id="model" disabled></select>
     <select id="lang" disabled></select>
     <label class="file" id="filebtn">Transcribe a file…<input type="file" id="file" accept="audio/*,video/*" disabled></label>
     <button id="clear" disabled>Clear</button>
     <button id="save" hidden>Save audio</button>
   </div>
+  <div class="hint">Two ways to transcribe: <b>upload a file</b> (audio or video — it is played and transcribed),
+    or <b>capture live audio</b> — your <b>microphone</b>, or sound <b>playing in a tab or on screen</b>
+    (in Chrome’s share dialog, pick the tab or screen and tick “Share tab audio” / “Share system audio”).</div>
   <div id="dl" hidden></div>
   <div id="status">Loading…</div>
   <div id="lid" hidden></div>
   <video id="player" controls></video>
-  <div id="out"><span class="empty">Transcript appears here. Record, or drop an audio or video file on the page.</span></div>
+  <div id="out"><span class="empty">Transcript appears here. Upload an audio or video file, record your microphone, or capture audio playing in a tab.</span></div>
 </main>
 
 <script id="threads-src" type="text/plain">
@@ -699,7 +703,7 @@ $("mic").onclick = async () => {
     worker.postMessage({ type: "start", file: MODELS[mi].file, lang: code(MODELS[mi].file, startLang || theLang()) });
     recording = { stream, ctx, rec };
     $("mic").disabled = false; $("mic").textContent = "■ Stop"; $("mic").classList.add("on");
-    status(auto() ? `Listening… (${esc(langName(startLang))}, detecting the language)` : "Listening…");
+    status(auto() ? `Listening on the microphone… (${esc(langName(startLang))}, detecting the language)` : "Listening on the microphone…");
   } catch (err) { busy(false); status("Microphone: " + esc(err.message)); }
 };
 // The same recording, but the audio comes from getDisplayMedia instead of the microphone: the system mix / tab audio
@@ -731,27 +735,54 @@ $("loop").onclick = async () => {
       mic.close = () => closeMic(mic);
     }
     if (!mic) {
-      // decode the shared audio in the page (webm/opus) and hand the same 16 kHz mono pieces to onChunk
+      // decode the shared audio in the page (webm/opus) and hand the same 16 kHz mono pieces to onChunk. The whole
+      // recording is re-decoded on every timeslice (2 s) and only the new samples are posted: a timeslice chunk on
+      // its own is often not decodable, and a blob still being written is not either — a failed decode just retries.
       const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination();
       ctx.createMediaStreamSource(stream).connect(dest);
       const mr = new MediaRecorder(dest.stream), bufs = [];
+      let posted = 0;  // 16 kHz samples already handed to onChunk
       mr.ondataavailable = ev => { if (ev.data.size) bufs.push(ev.data); };
-      mr.onstop = () => ctx.close();
-      // decode when the share ends, or every 2 s while it runs (MediaRecorder's timeslice)
-      const decode = async () => {
-        if (!bufs.length) return;
-        const b = new Blob(bufs, { type: mr.mimeType || "audio/webm" }); bufs.length = 0;
-        try { for (const x of await decodeAudio(b, ctx)) onChunk(x); } catch (err) { status("Shared audio: " + esc(err.message)); }
+      const resample = pcm => {
+        const d = pcm.getChannelData(0), r = pcm.sampleRate / 16000, n = Math.floor(pcm.duration * 16000), x = new Float32Array(n);
+        for (let i = 0; i < n; i++) { const k = i * r, a = Math.floor(k), f = k - a; x[i] = d[a] + ((d[a + 1] ?? d[a]) - d[a]) * f; }
+        return x;
       };
-      stream.getVideoTracks().forEach(t => t.addEventListener("ended", decode));  // the share dialog's Stop ends the tracks
+      const decodeAll = async () => {
+        if (!bufs.length) return;
+        const b = new Blob(bufs, { type: mr.mimeType || "audio/webm" });
+        let pcm;
+        try { pcm = await ctx.decodeAudioData(await b.arrayBuffer()); } catch { return; }  // incomplete blob: retry later
+        const n = Math.floor(pcm.duration * 16000);
+        if (n <= posted) return;
+        const x = resample(pcm);
+        for (let i = posted; i + 640 <= n; i += 640) onChunk(x.slice(i, i + 640));
+        posted += Math.floor((n - posted) / 640) * 640;
+      };
+      // flush: end the recorder, decode what is left (zero-padded to a full piece), then release everything
+      const flush = async () => {
+        if (mr.state !== "inactive") await new Promise(res => { mr.onstop = res; mr.stop(); });
+        if (bufs.length) {
+          const b = new Blob(bufs, { type: mr.mimeType || "audio/webm" });
+          try {
+            const pcm = await ctx.decodeAudioData(await b.arrayBuffer()), x = resample(pcm), n = Math.floor(pcm.duration * 16000);
+            if (n > posted) onChunk(pad640(x.subarray(posted)));
+          } catch { /* nothing decodable left */ }
+        }
+        stream.getTracks().forEach(t => t.stop()); ctx.close();
+      };
+      // the share dialog's Stop ends the tracks; a timeslice or the recorder's own stop decodes too
+      const tick = () => decodeAll().catch(() => {});
+      stream.getVideoTracks().forEach(t => t.addEventListener("ended", tick));
+      stream.getAudioTracks().forEach(t => t.addEventListener("ended", tick));
+      mr.addEventListener("stop", tick);
       mr.start(2000);
-      mic = { stream, ctx, mr, decode, close: () => { if (mr.state !== "inactive") mr.stop(); stream.getTracks().forEach(t => t.stop()); } };
-      stream.getAudioTracks().forEach(t => t.addEventListener("ended", decode));
+      mic = { stream, ctx, mr, decode: decodeAll, flush, close: flush };
     }
     worker.postMessage({ type: "start", file: MODELS[mi].file, lang: code(MODELS[mi].file, startLang || theLang()) });
     recording = { ...mic, rec };
     $("mic").disabled = false; $("mic").textContent = "■ Stop"; $("mic").classList.add("on");
-    status(mic.decode ? "Capturing the shared audio…" : "No audio in the share — listening on the microphone instead.");
+    status(mic.decode ? "Capturing the shared audio… stop with ■ Stop (or the dialog’s Stop sharing)." : "No audio in the share — listening on the microphone instead.");
   } catch (err) {
     busy(false);
     status(err.name === "NotAllowedError" ? "Capture cancelled." : "Capture: " + esc(err.message));
@@ -836,28 +867,21 @@ registerProcessor("p",P)`;
   if (ctx.state === "suspended") await ctx.resume();
   return { stream, ctx };
 }
-// The shared audio decoded to 16 kHz mono Float32 pieces (same shape as the microphone's: one 640-sample chunk per
-// postMessage, the last one zero-padded to 640), via decodeAudioData.
+// zero-pad a short piece to the 640 samples the worker expects per message
 const pad640 = x => { const y = new Float32Array(640); y.set(x); return y; };
-async function decodeAudio(blob, ctx) {
-  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-  const d = buf.getChannelData(0), r = buf.sampleRate / 16000, out = [];
-  const n = Math.floor(buf.duration * 16000), x = new Float32Array(Math.max(1, n));
-  for (let i = 0; i < n; i++) { const k = i * r, a = Math.floor(k), f = k - a; x[i] = d[a] + ((d[a + 1] || d[a]) - d[a]) * f; }
-  for (let i = 0; i < n; i += 640) { const c = x.slice(i, i + 640); out.push(c.length === 640 ? c : pad640(c)); }
-  return out.length ? out : [new Float32Array(640)];
-}
 function closeMic(m) {
   if (m.decode) m.decode();  // flush whatever the recorder still holds, then stop it and the share
   if (m.close) m.close(); else { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); }
 }
-function stopMic() {
+async function stopMic() {
   const r = recording; recording = null;
   if (r.rec) r.rec.done = true;
-  closeMic(r);
+  // the shared audio is decoded here, before the worker is told to stop: its last pieces must arrive first
+  if (r.flush) { status("Finishing the capture…"); try { await r.flush(); } catch { /* nothing decodable left */ } }
+  else closeMic(r);
   if (auto() && r.rec && !r.rec.cleared) finalCheck(r.rec);
   worker.postMessage({ type: "stop" });
-  $("mic").textContent = "● Record"; $("mic").classList.remove("on"); busy(false);
+  $("mic").textContent = "🎤 Record microphone"; $("mic").classList.remove("on"); busy(false);
   status("Stopped.");
   $("save").hidden = !recAudio.length;
   // the recording becomes playable: click a word to hear it from there, words light up as it plays
