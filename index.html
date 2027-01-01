@@ -730,9 +730,8 @@ $("loop").onclick = async () => {
     let stream = await navigator.mediaDevices.getDisplayMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: true });
     let mic = null;
     if (!stream.getAudioTracks().length) {
-      // the share had no audio track: fall back to the microphone
+      // the share had no audio track: fall back to the microphone (closeMic stops a plain mic object's tracks)
       mic = await openMic(true, onChunk);
-      mic.close = () => closeMic(mic);
     }
     if (!mic) {
       // decode the shared audio in the page (webm/opus) and hand the same 16 kHz mono pieces to onChunk. The whole
@@ -766,7 +765,10 @@ $("loop").onclick = async () => {
           const b = new Blob(bufs, { type: mr.mimeType || "audio/webm" });
           try {
             const pcm = await ctx.decodeAudioData(await b.arrayBuffer()), x = resample(pcm), n = Math.floor(pcm.duration * 16000);
-            if (n > posted) onChunk(pad640(x.subarray(posted)));
+            let i = posted;
+            for (; i + 640 <= n; i += 640) onChunk(x.slice(i, i + 640));
+            if (i < n) onChunk(pad640(x.subarray(i)));  // the remainder, zero-padded
+            posted = n;
           } catch { /* nothing decodable left */ }
         }
         stream.getTracks().forEach(t => t.stop()); ctx.close();
@@ -870,7 +872,6 @@ registerProcessor("p",P)`;
 // zero-pad a short piece to the 640 samples the worker expects per message
 const pad640 = x => { const y = new Float32Array(640); y.set(x); return y; };
 function closeMic(m) {
-  if (m.decode) m.decode();  // flush whatever the recorder still holds, then stop it and the share
   if (m.close) m.close(); else { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); }
 }
 async function stopMic() {
