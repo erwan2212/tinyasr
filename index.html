@@ -741,7 +741,7 @@ $("loop").onclick = async () => {
       const decode = async () => {
         if (!bufs.length) return;
         const b = new Blob(bufs, { type: mr.mimeType || "audio/webm" }); bufs.length = 0;
-        try { onChunk(await decodeAudio(b, ctx)); } catch (err) { status("Shared audio: " + esc(err.message)); }
+        try { for (const x of await decodeAudio(b, ctx)) onChunk(x); } catch (err) { status("Shared audio: " + esc(err.message)); }
       };
       stream.getVideoTracks().forEach(t => t.addEventListener("ended", decode));  // the share dialog's Stop ends the tracks
       mr.start(2000);
@@ -836,13 +836,15 @@ registerProcessor("p",P)`;
   if (ctx.state === "suspended") await ctx.resume();
   return { stream, ctx };
 }
-// The shared audio decoded to 16 kHz mono Float32 pieces (same shape as the microphone's), via decodeAudioData.
+// The shared audio decoded to 16 kHz mono Float32 pieces (same shape as the microphone's: one 640-sample chunk per
+// postMessage, the last one zero-padded to 640), via decodeAudioData.
+const pad640 = x => { const y = new Float32Array(640); y.set(x); return y; };
 async function decodeAudio(blob, ctx) {
   const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
   const d = buf.getChannelData(0), r = buf.sampleRate / 16000, out = [];
   const n = Math.floor(buf.duration * 16000), x = new Float32Array(Math.max(1, n));
   for (let i = 0; i < n; i++) { const k = i * r, a = Math.floor(k), f = k - a; x[i] = d[a] + ((d[a + 1] || d[a]) - d[a]) * f; }
-  for (let i = 0; i < n; i += 640) out.push(x.slice(i, Math.min(n, i + 640)));
+  for (let i = 0; i < n; i += 640) { const c = x.slice(i, i + 640); out.push(c.length === 640 ? c : pad640(c)); }
   return out.length ? out : [new Float32Array(640)];
 }
 function closeMic(m) {
