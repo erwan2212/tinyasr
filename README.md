@@ -1,149 +1,129 @@
-# tinyasr (local fork)
+# tinyasr — notes
 
-This is a **local fork** of [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr),
-a lightweight speech-recognition library (quantized INT4 Zipformer models, 75
-languages). All modifications below stay local — nothing is pushed upstream.
-
-## What was changed vs upstream
-
-- `src/model.rs`: kept the local `best()` fix (hypotheses that emitted no
-  tokens are filtered) and added optional debug logging
-  (`TINYASR_DEBUG_BEAM=1`, `TINYASR_DEBUG_BEAM_FRAMES=1`), merged with
-  upstream's `lost_text` greedy-fallback logic.
-- `cli/`: the command-line tools below (upstream has no CLI binaries).
-- `models/*.tzf.gz` are **not** tracked in git (they are large binaries,
-  ~30–40 MB each). Download them separately from the
-  [HuggingFace collection](https://huggingface.co/TelegramMessenger/TinyASR)
-  and drop them into `models/`.
-
-## tinyasr-cli
-
-`cli/target/release/tinyasr-cli.exe` — transcribes a WAV file (16 kHz mono,
-16-bit PCM) to text.
-
-```
-cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en -o transcript.txt input.wav
-```
-
-Options:
-
-| Option | Description |
-|---|---|
-| `-m, --model <path>` | recognizer model (`.tzf` or `.tzf.gz`) — **required** |
-| `-l, --lang <code>` | language code, e.g. `en`, `fr`, `de` (required unless `--auto`) |
-| `--auto` | automatic language detection |
-| `--lid` | spoken language identification pass |
-| `-o, --output <file>` | write the transcript to a file |
-| `--beam <n>` | beam width (default 4; 1 = fastest/greedy) |
-| `--threads <n>` | worker threads |
-| `--vad` | enable Silero VAD |
-| `--para` | paragraph splitting for long text |
-| `--json` | JSON output with word timestamps |
-| `--srt` | SubRip subtitle output |
-| `--list-langs` | list supported languages and exit |
+Local notes for `tinyasr-cli`, `whisper-cli` (CUDA build) and `tinyasr-capture`.
 
 ## tinyasr-capture
 
-`cli/target/release/tinyasr-capture.exe` — records audio to a WAV file that
-`tinyasr-cli` transcribes directly. Two sources:
+Binary: `cli/target/release/tinyasr-capture.exe` (next to `tinyasr-cli.exe`).
 
-- **microphone** (`--mic`, default)
-- **system audio playback** (`--loopback`) — captures whatever is playing on
-  the PC, e.g. a YouTube video in Chrome (WASAPI loopback)
+Records audio from the microphone or the system mix (loopback, e.g. a YouTube
+video playing in Chrome) into a WAV file that `tinyasr-cli` transcribes
+directly. Uses BASS + BASSWASAPI (WASAPI) — same approach as the whisper-fpc
+project. Requires `bass.dll` and `basswasapi.dll` next to the executable.
 
-```
-# list audio devices (note the index of your loopback / mic device)
+```bash
+# List WASAPI audio devices (find the index of your loopback / mic device)
 cli/target/release/tinyasr-capture.exe --list
 
-# record 10 s of what is playing (loopback) on a specific device
+# Capture what is playing (system mix), 10 seconds, device 23 = Jabra headset
 cli/target/release/tinyasr-capture.exe --loopback -d 23 -s 10 -o capture.wav
 
-# record 10 s from the microphone
+# Capture the microphone instead
 cli/target/release/tinyasr-capture.exe --mic -d 41 -s 10 -o capture.wav
 
-# record until Ctrl+C
-cli/target/release/tinyasr-capture.exe --loopback -s 0 -o capture.wav
+# Record until Ctrl+C
+cli/target/release/tinyasr-capture.exe --loopback -d 23 -s 0 -o capture.wav
 
-# then transcribe
-cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en -o transcript.txt capture.wav
+# Then transcribe
+cd cli/target/release && ./tinyasr-capture.exe --loopback -d 23 -s 10 -o capture.wav && \
+  ./tinyasr-cli.exe -m ../../tinyasr/models/en-es-it-pt.tzf.gz -l en -o transcript.txt capture.wav
 ```
 
 Options:
 
-| Option | Description |
-|---|---|
-| `--mic` / `--loopback` | capture source (default: microphone) |
-| `--list` | list WASAPI audio devices and exit |
-| `-d, --device <n>` | device index from `--list` (default: first enabled device of the wanted kind) |
-| `-s, --seconds <n>` | record n seconds; `0` = until Ctrl+C (default 10) |
-| `-o, --output <file>` | output WAV (default `capture.wav`) |
-| `-r, --rate <n>` | output sample rate (default 16000, what tinyasr expects) |
+- `--mic` / `--loopback`  capture source (default: microphone)
+- `--list`                list WASAPI devices and exit
+- `-d, --device N`        device index (from `--list`); default: first enabled device of the wanted kind
+- `-s, --seconds N`       record N seconds (0 = until Ctrl+C, default 10)
+- `-o, --output F`        output WAV (default `capture.wav`)
+- `-r, --rate N`          output sample rate (default 16000, what tinyasr expects)
 
 Notes:
 
-- Loopback captures the mix of **one output device** only — pick the device
-  that is actually playing (e.g. your headset, not the built-in speakers).
+- Loopback captures the mix of one output device only — pick the device that is
+  actually playing (e.g. the Jabra headset, not the Realtek speakers).
 - DRM-protected content cannot be captured (WASAPI limitation).
-- Audio is downmixed to mono and resampled to the output rate automatically.
+- The capture is downmixed to mono and resampled to 16 kHz automatically.
 
-### External library: BASS
+## tinyasr-cli
 
-`tinyasr-capture` uses [BASS](https://www.un4seen.com/) (un4seen developments)
-with its [BASS WASAPI](https://www.un4seen.com/basswasapi.html) add-on — the
-same approach as the [whisper-fpc](https://github.com/erwan2212/whisper-fpc)
-project. The DLLs (`bass.dll`, `basswasapi.dll`) must sit next to the
-executable:
+Binary: `cli/target/release/tinyasr-cli.exe`
 
-- download from <https://www.un4seen.com/> (`bass.dll` from the BASS page,
-  `basswasapi.dll` from the BASS WASAPI add-on page), or
-- take them from the whisper-fpc repository above.
+### Audio formats
 
-They are loaded dynamically at runtime (`LoadLibrary`), so there are no
-build-time dependencies.
+`tinyasr-cli.exe` transcribes more than WAV: thanks to BASS it also reads
+**MP3, FLAC, OGG, AIFF, MP1/MP2, AAC, M4A and MP4** (the video track of MP4 is
+ignored). WAV keeps using the built-in reader, so WAV-only use needs no DLLs;
+the other formats need `bass.dll`, `bassmix.dll` (and `bass_aac.dll` for
+AAC/M4A/MP4) next to the executable.
 
-## Comparing with whisper-cli
+WAV files are read by the built-in reader (no DLLs needed). Other formats —
+MP3, FLAC, OGG, AIFF, MP1/MP2, and AAC/M4A/MP4 — are decoded via BASS, the same
+approach as the whisper-fpc project: `BASS_StreamCreateFile` decodes the file,
+then a BASSmix mixer forced to 16 kHz mono float resamples and down-mixes
+(`BASS_ChannelGetData` drains it). Requires these DLLs next to the executable
+(copied from `D:\benchmark\whisper-fpc`):
 
-To compare a transcript between tinyasr and Whisper, use the same WAV for
-both. Any 16 kHz mono WAV works (for example, extract a clip from the
-[LibriSpeech test-clean](https://www.openslr.org/12/) corpus with ffmpeg):
+- `bass.dll` — core decoder (also used by tinyasr-capture)
+- `bassmix.dll` — 16 kHz mono resampler/down-mixer
+- `bass_aac.dll` — AAC/M4A/MP4 (only needed for those formats)
+
+```bash
+# FLAC straight from LibriSpeech (run from D:\tinyasr)
+tinyasr/cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en \
+  LibriSpeech/test-clean/1089/134686/1089-134686-0000.flac
+
+# MP4 video (AAC audio) — the video track is ignored
+tinyasr/cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en some_video.mp4
+```
+
+## Reference audio (benchmark)
+
+LibriSpeech `test-clean` (from OpenSLR / huggingface `openslr/librispeech_asr`):
+
+- Audio: `LibriSpeech/test-clean/<speaker>/<chapter>/<utterance>.flac` (2620 files)
+- Original transcripts: `LibriSpeech/test-clean/<speaker>/<chapter>/<speaker>-<chapter>.trans.txt`
+  (one file per chapter, lines `ID UTTERANCE TEXT`)
+
+The tinyasr CLI reads FLAC directly now (via BASS), so no conversion is needed:
 
 ```
-ffmpeg -y -i input.flac -ar 16000 -ac 1 input.wav
+tinyasr/cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en \
+  LibriSpeech/test-clean/1089/134686/1089-134686-0000.flac
 ```
 
-### tinyasr
+```
+cli/target/release/tinyasr-cli.exe ^
+  -m tinyasr/models/en-es-it-pt.tzf.gz ^
+  -l en ^
+  -o ref_tinyasr.txt ^
+  ref_1089.wav
+```
+
+Options used:
+
+- `-m, --model`   recognizer model (.tzf/.tzf.gz) — `en-es-it-pt.tzf.gz`
+- `-l, --lang`    language code (required unless `--auto`)
+- `-o, --output`  write transcript to file
+- `--beam <n>`    beam width (default 4, 1 = fastest)
+- `--srt`         SubRip subtitles output
+- `--json`        JSON output with word timestamps
+
+## whisper-cli (1.9.4-cuda)
+
+Binary: `whisper-1.9.4-cuda/whisper-cli.exe`, model `whisper-1.9.4-cuda/ggml-medium-q5_0.bin`
 
 ```
-cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en -o out_tinyasr.txt input.wav
-```
-
-### whisper.cpp (whisper-cli)
-
-With the CUDA build (e.g. `whisper-1.9.4-cuda/`):
-
-```
-whisper-1.9.4-cuda/whisper-cli.exe -m whisper-1.9.4-cuda/ggml-medium-q5_0.bin -l en -otxt -of out_whisper input.wav
+whisper-1.9.4-cuda/whisper-cli.exe ^
+  -m whisper-1.9.4-cuda/ggml-medium-q5_0.bin ^
+  -l en ^
+  -otxt ^
+  -of ref_whisper ^
+  ref_1089.wav
 ```
 
 Notes:
 
-- `-otxt` is required to write the transcript to `out_whisper.txt`; without
-  it the text only goes to stdout.
-- Other formats: `-osrt` (subtitles), `-ovtt` (WebVTT), `-ojson` (JSON).
-
-### Reference corpus
-
-For an objective comparison, use LibriSpeech `test-clean`: each utterance has
-an original transcript in `test-clean/<speaker>/<chapter>/<speaker>-<chapter>.trans.txt`
-(lines `ID TEXT`). Convert the `.flac` files with ffmpeg and diff both
-transcripts against the reference.
-
-## Building
-
-```
-cd cli && cargo build --release
-# binaries: cli/target/release/tinyasr-cli.exe, cli/target/release/tinyasr-capture.exe
-```
-
-The upstream library builds with plain `cargo build --release` (see
-[INTEGRATION.md](INTEGRATION.md) for the C API and integration guide).
+- `-otxt` writes `<of>.txt`; without it, output only goes to stdout.
+- `-of ref_whisper` produces `ref_whisper.txt`.
+- Other output formats: `-osrt` (subtitles), `-ovtt` (WebVTT), `-ojson` (JSON).
