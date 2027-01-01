@@ -34,6 +34,10 @@ label.file input { display: none; }
        max-height: 60vh; overflow-y: auto; font-size: 17px; line-height: 1.6; white-space: pre-wrap; }
 .tail { color: var(--muted); }
 .hint { color: var(--muted); font-size: 13px; margin: -4px 0 10px; max-width: 70ch; }
+.sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.src { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.src button, .src label.file { width: 100%; text-align: center; }
+.src-hint { color: var(--muted); font-size: 12px; line-height: 1.4; }
 .w.click { cursor: pointer; border-radius: 3px; }
 .w.now { background: var(--hl); }
 .empty { color: var(--faint); font-size: 15px; }
@@ -46,22 +50,31 @@ progress { width: 160px; height: 8px; vertical-align: middle; }
   <div class="sub">Speech recognition running in this page (WebAssembly): no audio leaves the device.
     <a href="https://github.com/dkaraush/tinyasr">tinyasr</a></div>
   <div class="bar">
-    <button id="mic" class="primary" disabled>🎤 Record microphone</button>
-    <button id="loop" hidden disabled>🔊 Capture playing audio…</button>
     <select id="model" disabled></select>
     <select id="lang" disabled></select>
-    <label class="file" id="filebtn">Transcribe a file…<input type="file" id="file" accept="audio/*,video/*" disabled></label>
     <button id="clear" disabled>Clear</button>
-    <button id="save" hidden>Save audio</button>
   </div>
-  <div class="hint">Two ways to transcribe: <b>upload a file</b> (audio or video — it is played and transcribed),
-    or <b>capture live audio</b> — your <b>microphone</b>, or sound <b>playing in a tab or on screen</b>
-    (in Chrome’s share dialog, pick the tab or screen and tick “Share tab audio” / “Share system audio”).</div>
+  <div class="hint">Three ways to get audio to transcribe — pick one:</div>
+  <div class="sources">
+    <div class="src">
+      <label class="file" id="filebtn">📁 Transcribe a file…<input type="file" id="file" accept="audio/*,video/*" disabled></label>
+      <div class="src-hint">a WAV, MP3, video… file from this device; it is played and transcribed.</div>
+    </div>
+    <div class="src">
+      <button id="mic" class="primary" disabled>🎤 Record microphone</button>
+      <div class="src-hint">speak into the microphone; transcribed live as you talk.</div>
+    </div>
+    <div class="src" id="loopsrc" hidden>
+      <button id="loop" disabled>🔊 Capture playing audio…</button>
+      <div class="src-hint">sound playing in a browser tab or on screen (Chrome: pick the tab or screen and tick “Share audio”).</div>
+    </div>
+  </div>
   <div id="dl" hidden></div>
   <div id="status">Loading…</div>
   <div id="lid" hidden></div>
   <video id="player" controls></video>
-  <div id="out"><span class="empty">Transcript appears here. Upload an audio or video file, record your microphone, or capture audio playing in a tab.</span></div>
+  <div id="out"><span class="empty">Transcript appears here. Pick one of the three options above.</span></div>
+  <div class="bar"><button id="save" disabled>💾 Save the audio as WAV</button></div>
 </main>
 
 <script id="threads-src" type="text/plain">
@@ -558,6 +571,7 @@ let paraSrc = [null];  // each paragraph's audio (a recording's WAV, a file): cl
 function newPara() { if (paras[paras.length - 1].length) { paras.push([]); paraSrc.push(null); } }
 function clearText() {
   if (recording?.rec) recording.rec.cleared = true;
+  recAudio = []; saveState();
   paraSrc.forEach(u => u && u.startsWith("blob:") && u !== $("player").src && URL.revokeObjectURL(u));
   paras = [[]]; paraSrc = [null]; openW = []; tail = []; renderFrozen(); show();
 }
@@ -669,14 +683,14 @@ function showLid(r, sec, minP) {
 $("model").onchange = fillLangs;
 $("mic").onclick = async () => {
   if (recording) { stopMic(); return; }
-  fileMode = false; $("player").style.display = "none"; $("save").hidden = true;
+  fileMode = false; $("player").style.display = "none";
   const startLang = auto() ? lastLang() : null;
   const mi = auto() ? MODEL_OF[startLang] : +$("model").value;
   busy(true);
   try {
     if (!loaded[MODELS[mi].file]) status("Downloading the model…");
     await getModel(mi);
-    recAudio = [];
+    recAudio = []; saveState();
     newPara();  // a new recording, a new paragraph
     const rec = { lang: startLang, file: MODELS[mi].file, step: 0, busy: false, done: false, para: paras[paras.length - 1] };
     let peak = 0, heard = 0, raw = true;
@@ -709,17 +723,17 @@ $("mic").onclick = async () => {
 // The same recording, but the audio comes from getDisplayMedia instead of the microphone: the system mix / tab audio
 // (the browser's share dialog picks the source). Only offered where it exists; no audio: Chrome used to allow sharing
 // without audio, so a track-less stream must fall back to the microphone.
-if (navigator.mediaDevices?.getDisplayMedia && MediaRecorder.isTypeSupported("audio/webm")) $("loop").hidden = false;
+if (navigator.mediaDevices?.getDisplayMedia && MediaRecorder.isTypeSupported("audio/webm")) $("loopsrc").hidden = false;
 $("loop").onclick = async () => {
   if (recording) { stopMic(); return; }
-  fileMode = false; $("player").style.display = "none"; $("save").hidden = true;
+  fileMode = false; $("player").style.display = "none";
   const startLang = auto() ? lastLang() : null;
   const mi = auto() ? MODEL_OF[startLang] : +$("model").value;
   busy(true);
   try {
     if (!loaded[MODELS[mi].file]) status("Downloading the model…");
     await getModel(mi);
-    recAudio = [];
+    recAudio = []; saveState();
     newPara();
     const rec = { lang: startLang, file: MODELS[mi].file, step: 0, busy: false, done: false, para: paras[paras.length - 1] };
     const onChunk = x => {
@@ -884,7 +898,7 @@ async function stopMic() {
   worker.postMessage({ type: "stop" });
   $("mic").textContent = "🎤 Record microphone"; $("mic").classList.remove("on"); busy(false);
   status("Stopped.");
-  $("save").hidden = !recAudio.length;
+  saveState();
   // the recording becomes playable: click a word to hear it from there, words light up as it plays
   const pi = r.rec ? paras.indexOf(r.rec.para) : -1;
   if (recAudio.length && pi >= 0) {
@@ -904,6 +918,8 @@ function wav(chunks) {
   for (const c of chunks) for (const v of c) { b.setInt16(o, Math.max(-1, Math.min(1, v)) * 32767, true); o += 2; }
   return new Blob([b], { type: "audio/wav" });
 }
+// the save button sits under the transcript and is enabled only once there is audio to save
+function saveState() { $("save").disabled = !recAudio.length; }
 $("save").onclick = () => {
   const a = document.createElement("a"), d = new Date();
   a.href = URL.createObjectURL(wav(recAudio));
@@ -914,7 +930,7 @@ $("save").onclick = () => {
 async function transcribeFile(f) {
   if (!ready) return;
   if (recording) stopMic();
-  fileMode = true; clearText(); $("save").hidden = true;
+  fileMode = true; clearText(); recAudio = []; saveState();
   const pl = $("player"); pl.src = URL.createObjectURL(f); pl.style.display = "block"; pl.dataset.p = "0";
   paraSrc[0] = pl.src;
   const video = f.type.startsWith("video");
