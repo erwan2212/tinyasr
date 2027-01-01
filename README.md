@@ -1,12 +1,16 @@
 # tinyasr — notes
 
-Local notes for `tinyasr-cli`, `tinyasr-capture` and the `whisper-cli`
-comparison.
+Local notes for `tinyasr-cli`, `tinyasr-capture`, the web demo and the
+`whisper-cli` comparison.
 
 This is a **local fork** of [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr),
 a lightweight speech-recognition library (quantized INT4 Zipformer models, 75
 languages). All modifications stay local — nothing is pushed upstream. The
 original upstream readme is kept as [README.upstream.md](README.upstream.md).
+
+**▶ Live demo: <https://erwan2212.github.io/tinyasr/>** — speech recognition
+running in the browser (WebAssembly), no audio leaves the device. See
+[Web demo](#web-demo) below.
 
 ## What was changed vs upstream
 
@@ -15,10 +19,42 @@ original upstream readme is kept as [README.upstream.md](README.upstream.md).
   (`TINYASR_DEBUG_BEAM=1`, `TINYASR_DEBUG_BEAM_FRAMES=1`), merged with
   upstream's `lost_text` greedy-fallback logic.
 - `cli/`: the command-line tools below (upstream has no CLI binaries).
+- `web/`: the browser demo, extended with loopback capture (see below).
 - `models/*.tzf.gz` are **not** tracked in git (they are large binaries,
   ~30–40 MB each). Download them separately from the
   [HuggingFace collection](https://huggingface.co/TelegramMessenger/TinyASR)
   and drop them into `models/`.
+
+## Web demo
+
+The demo page is published from the `gh-pages` branch of this repo at
+<https://erwan2212.github.io/tinyasr/> — just the page, its service worker
+and the `.wasm` builds (~5 MB); the models download on first use from the
+[HuggingFace collection](https://huggingface.co/TelegramMessenger/TinyASR)
+(CORS-enabled), so nothing large is committed. Rebuild the `.wasm` files with
+`web/build.sh` and copy them (plus `index.html`, `sw.js`) to `gh-pages` after
+changes.
+
+Beyond the upstream demo page, `web/index.html` adds:
+
+- **Loopback capture** — a “🔊 Capture playing audio…” option next to the
+  microphone: `getDisplayMedia({ audio: true })` captures the audio of a
+  shared browser tab or screen (Chrome fires the share dialog; the user ticks
+  “Share tab audio” / “Share system audio”). The shared audio is decoded
+  in-page (`MediaRecorder` → `decodeAudioData`, whole-blob re-decode per
+  timeslice, only new samples posted) and resampled to 16 kHz mono, feeding
+  the same live-recognition pipeline as the microphone. Falls back to the
+  microphone when the share has no audio track.
+- **Models from HuggingFace** instead of a same-repo `models/` directory
+  (`?models=<url>` overrides for local/offline testing).
+- **Clearer UI**: three source cards (transcribe a file / record microphone /
+  capture playing audio), and a “Save audio” button under the transcript,
+  enabled only once there is audio to save.
+
+Threaded recognition still works on GitHub Pages via the `sw.js` service
+worker, which adds the COOP/COEP headers the static host cannot send (the
+page reloads once on first visit; without service workers it falls back to
+one thread).
 
 ## tinyasr-cli
 
