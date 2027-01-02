@@ -13,6 +13,7 @@ This repository is a fork of **[dkaraush/tinyasr](https://github.com/dkaraush/ti
 ## Contents
 
 - [Quick start](#quick-start)
+- [Speech recognition -> TTS](#speech-recognition---tts)
 - [tinyasr-cli](#tinyasr-cli)
 - [tinyasr-capture](#tinyasr-capture)
 - [tinyasr-chat](#tinyasr-chat)
@@ -56,6 +57,43 @@ The tools load [BASS](https://www.un4seen.com/) at run time. Put the libraries n
 | `tinyasr-capture`, `tinyasr-chat` | `bass.dll`, `basswasapi.dll` | not supported |
 
 The examples below run from the repository root, in a bash shell such as Git Bash.
+
+## Speech recognition -> TTS
+
+`tinyasr-cli` output can be piped straight into a text-to-speech tool to
+transcribe an audio file and immediately speak it back. The TTS side
+(`say.py`, Supertonic 3 via sherpa-onnx) lives **outside** this repository,
+at `../say.py`, with the model in `../sherpa-onnx-supertonic-3-tts-int8-2026-05-11/`.
+
+TTS setup (run from `..`, the folder that contains this repository):
+
+```
+pip install sherpa-onnx sounddevice soundfile
+curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2
+tar xf sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2
+```
+
+Then, from the repository root:
+
+```bash
+CLI=cli/target/release/tinyasr-cli
+
+# audio file -> text -> voice
+$CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python ../say.py
+
+# write to a WAV file instead of playing
+$CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python ../say.py --wav out.wav
+
+# French, another voice
+python ../say.py --lang fr --voice 3   # after echoing text into it
+```
+
+- `say.py` reads stdin line by line, speaks each line, and loads the
+  Supertonic model once for the whole stream. It decodes UTF-8, falling back
+  to the Windows console code page for `cmd.exe` pipes.
+- `say.py` options: `--lang` (TTS language, e.g. `fr`), `--voice` (0–9),
+  `--speed`, `--steps` (more = better but slower), `--wav FILE` to write WAV
+  output instead of playing through the speakers.
 
 ## tinyasr-cli
 
