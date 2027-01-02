@@ -107,7 +107,16 @@ transcribe.bat speech.wav
 
 rem transcribe, then speak the result aloud
 speak.bat speech.wav
+
+rem speak a fixed sentence in English, French or Italian
+say-en.bat
+say-fr.bat
+say-it.bat
 ```
+
+The `say-*.bat` scripts read their sentence from `sentence-en.txt`,
+`sentence-fr.txt` or `sentence-it.txt` (UTF-8), so accented characters work
+regardless of the console code page. Edit those files to change the sentence.
 
 ### Speak chat replies (`tinyasr-chat --tts-cmd`)
 
