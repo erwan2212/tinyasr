@@ -47,8 +47,7 @@ progress { width: 160px; height: 8px; vertical-align: middle; }
 <body>
 <main>
   <h1>tinyasr on device</h1>
-  <div class="sub">Speech recognition running in this page (WebAssembly): no audio leaves the device.
-    <a href="https://github.com/dkaraush/tinyasr">tinyasr</a></div>
+  <div class="sub">Speech recognition running in this page (WebAssembly): no audio leaves the device.</div>
   <div class="bar">
     <select id="model" disabled></select>
     <select id="lang" disabled></select>
@@ -74,7 +73,8 @@ progress { width: 160px; height: 8px; vertical-align: middle; }
   <div id="lid" hidden></div>
   <video id="player" controls></video>
   <div id="out"><span class="empty">Transcript appears here. Pick one of the three options above.</span></div>
-  <div class="bar"><button id="save" disabled>💾 Save the audio as WAV</button></div>
+  <div class="bar"><button id="save" disabled>💾 Save the audio as WAV</button>
+  <button id="savetxt" disabled>📄 Save the transcript as text</button></div>
 </main>
 
 <script id="threads-src" type="text/plain">
@@ -556,6 +556,7 @@ $("out").addEventListener("scroll", () => { const o = $("out"); follow = o.scrol
 const frozenEl = document.createElement("span"), openEl = document.createElement("span"), tailEl = document.createElement("span");
 tailEl.className = "tail";
 function show() {
+  $("savetxt").disabled = !transcriptText();
   const out = $("out");
   if (!frozen.length && !openW.length && !tail.length) { out.innerHTML = '<span class="empty">Transcript appears here. Record, or drop an audio or video file on the page.</span>'; return; }
   if (!out.contains(frozenEl)) { out.innerHTML = ""; out.append(frozenEl, openEl, tailEl); }
@@ -920,6 +921,18 @@ function wav(chunks) {
 }
 // the save button sits under the transcript and is enabled only once there is audio to save
 function saveState() { $("save").disabled = !recAudio.length; }
+// everything shown so far, as plain text: one paragraph per block, blank lines between them
+function transcriptText() {
+  const text = ws => ws.map((w, i) => (w.text === "\n" || w.text === "\n\n") ? w.text : (i && !w.join ? " " : "") + w.text).join("");
+  const parts = paras.map(p => p.length ? text(p) : null).concat(openW.length ? text(openW) : null, tail.length ? text(tail) : null);
+  return parts.filter(x => x !== null && x.trim()).join("\n\n").trim();
+}
+$("savetxt").onclick = () => {
+  const a = document.createElement("a"), d = new Date();
+  a.href = URL.createObjectURL(new Blob([transcriptText() + "\n"], { type: "text/plain;charset=utf-8" }));
+  a.download = `tinyasr-${d.toISOString().slice(0, 19).replace(/[T:]/g, "-")}.txt`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
 $("save").onclick = () => {
   const a = document.createElement("a"), d = new Date();
   a.href = URL.createObjectURL(wav(recAudio));
