@@ -1,258 +1,248 @@
-# tinyasr — notes
+# tinyasr: command-line tools and web demo
 
-Local notes for `tinyasr-cli`, `tinyasr-capture`, the web demo and the
-`whisper-cli` comparison.
+This repository is a fork of **[dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)**, a lightweight on-device speech-recognition library (quantized INT4 Zipformer models, 75 languages). The library is upstream’s work; this fork adds three command-line tools and extends the browser demo.
 
-This is a **local fork** of [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr),
-a lightweight speech-recognition library (quantized INT4 Zipformer models, 75
-languages). All modifications stay local — nothing is pushed upstream. The
-original upstream readme is kept as [README.upstream.md](README.upstream.md).
+**▶ Live demo: <https://erwan2212.github.io/tinyasr/>**
 
-**▶ Live demo: <https://erwan2212.github.io/tinyasr/>** — speech recognition
-running in the browser (WebAssembly), no audio leaves the device. See
-[Web demo](#web-demo) below.
+| Tool | Purpose | Windows | Linux |
+|---|---|---|---|
+| `tinyasr-cli` | transcribe audio or video files | yes | yes |
+| `tinyasr-capture` | record the microphone or system audio to WAV | yes | no (WASAPI) |
+| `tinyasr-chat` | talk to a llama-server by voice | yes | no |
 
-## What was changed vs upstream
+## Contents
 
-- `src/model.rs`: kept the local `best()` fix (hypotheses that emitted no
-  tokens are filtered) and added optional debug logging
-  (`TINYASR_DEBUG_BEAM=1`, `TINYASR_DEBUG_BEAM_FRAMES=1`), merged with
-  upstream's `lost_text` greedy-fallback logic.
-- `cli/`: the command-line tools below (upstream has no CLI binaries).
-- `web/`: the browser demo, extended with loopback capture (see below).
-- `models/*.tzf.gz` are **not** tracked in git (they are large binaries,
-  ~30–40 MB each). Download them separately from the
-  [HuggingFace collection](https://huggingface.co/TelegramMessenger/TinyASR)
-  and drop them into `models/`.
+- [Quick start](#quick-start)
+- [tinyasr-cli](#tinyasr-cli)
+- [tinyasr-capture](#tinyasr-capture)
+- [tinyasr-chat](#tinyasr-chat)
+- [Web demo](#web-demo)
+- [Comparison with Whisper](#comparison-with-whisper)
+- [Differences from upstream](#differences-from-upstream)
 
-## Web demo
+## Quick start
 
-The demo page is published from the `gh-pages` branch of this repo at
-<https://erwan2212.github.io/tinyasr/> — just the page, its service worker
-and the `.wasm` builds (~5 MB); the models download on first use from the
-[HuggingFace collection](https://huggingface.co/TelegramMessenger/TinyASR)
-(CORS-enabled), so nothing large is committed. Rebuild the `.wasm` files with
-`web/build.sh` and copy them (plus `index.html`, `sw.js`) to `gh-pages` after
-changes.
+### Build
 
-Beyond the upstream demo page, `web/index.html` adds:
+A recent stable Rust is required (1.85 is too old).
 
-- **Loopback capture** — a “🔊 Capture playing audio…” option next to the
-  microphone: `getDisplayMedia({ audio: true })` captures the audio of a
-  shared browser tab or screen (Chrome fires the share dialog; the user ticks
-  “Share tab audio” / “Share system audio”). The shared audio is decoded
-  in-page (`MediaRecorder` → `decodeAudioData`, whole-blob re-decode per
-  timeslice, only new samples posted) and resampled to 16 kHz mono, feeding
-  the same live-recognition pipeline as the microphone. Falls back to the
-  microphone when the share has no audio track.
-- **Models from HuggingFace** instead of a same-repo `models/` directory
-  (`?models=<url>` overrides for local/offline testing).
-- **Clearer UI**: three source cards (transcribe a file / record microphone /
-  capture playing audio), and a “Save audio” button under the transcript,
-  enabled only once there is audio to save.
+```bash
+cd cli
+cargo build --release          # Windows: all three tools
+# Linux (with the port): cargo build --release --bin tinyasr-cli
+```
 
-Threaded recognition still works on GitHub Pages via the `sw.js` service
-worker, which adds the COOP/COEP headers the static host cannot send (the
-page reloads once on first visit; without service workers it falls back to
-one thread).
+Binaries are written to `cli/target/release/`. To use the library itself, see [INTEGRATION.md](INTEGRATION.md).
+
+### Models
+
+Models are not tracked in this fork. Download them from [HuggingFace](https://huggingface.co/TelegramMessenger/TinyASR) into `models/`:
+
+| File | Needed for |
+|---|---|
+| a recognizer, e.g. `en-es-it-pt.tzf.gz` or `fr-de.tzf.gz` | always |
+| `silero_vad.onnx.gz` (same folder as the recognizer) | always |
+| `tinylid.bin.gz` | `--auto` language detection |
+| `tinypar.tpar.gz` | paragraph splitting (`--para`) |
+
+### BASS libraries
+
+The tools load [BASS](https://www.un4seen.com/) at run time. Put the libraries next to the executables. BASS is free for non-commercial use only.
+
+| Tool | Windows | Linux |
+|---|---|---|
+| `tinyasr-cli`, WAV input | none | none |
+| `tinyasr-cli`, other formats | `bass.dll`, `bassmix.dll` (`bass_aac.dll` for AAC/M4A/MP4, `bassflac.dll` for FLAC) | `libbass.so`, `libbassmix.so` (`libbass_aac.so` for AAC/M4A/MP4, `libbassflac.so` for FLAC) |
+| `tinyasr-capture`, `tinyasr-chat` | `bass.dll`, `basswasapi.dll` | not supported |
+
+The examples below run from the repository root, in a bash shell such as Git Bash.
 
 ## tinyasr-cli
 
-Binary: `cli/target/release/tinyasr-cli.exe`
+```
+tinyasr-cli [options] <audio>
+```
 
-Transcribes audio to text. Options:
+WAV files are read directly. MP3, FLAC, OGG, AIFF, AAC, M4A and MP4 are decoded through BASS and resampled to 16 kHz mono. For MP4, only the audio track is used. FLAC and AAC/M4A/MP4 need the optional plugins listed in [BASS libraries](#bass-libraries) next to the executable; other formats need no plugin.
 
 | Option | Description |
 |---|---|
-| `-m, --model <path>` | recognizer model (`.tzf` or `.tzf.gz`) — **required** |
-| `-l, --lang <code>` | language code, e.g. `en`, `fr`, `de` (required unless `--auto`) |
-| `--auto` | automatic language detection |
-| `--lid` | spoken language identification pass |
-| `-o, --output <file>` | write the transcript to a file |
-| `--beam <n>` | beam width (default 4; 1 = fastest/greedy) |
-| `--threads <n>` | worker threads |
-| `--vad` | enable Silero VAD |
-| `--para` | paragraph splitting for long text |
-| `--json` | JSON output with word timestamps |
-| `--srt` | SubRip subtitle output |
-| `--list-langs` | list supported languages and exit |
-
-### Audio formats
-
-`tinyasr-cli.exe` transcribes more than WAV: thanks to BASS it also reads
-**MP3, FLAC, OGG, AIFF, MP1/MP2, AAC, M4A and MP4** (the video track of MP4 is
-ignored). WAV keeps using the built-in reader, so WAV-only use needs no DLLs;
-the other formats need `bass.dll`, `bassmix.dll` (and `bass_aac.dll` for
-AAC/M4A/MP4) next to the executable.
-
-WAV files are read by the built-in reader (no DLLs needed). Other formats —
-MP3, FLAC, OGG, AIFF, MP1/MP2, and AAC/M4A/MP4 — are decoded via BASS, the same
-approach as the whisper-fpc project: `BASS_StreamCreateFile` decodes the file,
-then a BASSmix mixer forced to 16 kHz mono float resamples and down-mixes
-(`BASS_ChannelGetData` drains it). Requires these DLLs next to the executable
-(copied from `D:\benchmark\whisper-fpc`):
-
-- `bass.dll` — core decoder (also used by tinyasr-capture)
-- `bassmix.dll` — 16 kHz mono resampler/down-mixer
-- `bass_aac.dll` — AAC/M4A/MP4 (only needed for those formats)
+| `-m, --model <path>` | recognizer model (`.tzf` or `.tzf.gz`), **required** |
+| `-l, --lang <code>` | language code (`en`, `fr`, …), required unless `--auto` |
+| `--auto` | detect the language with tinylid |
+| `--lid <path>` | tinylid model (default: beside the recognizer) |
+| `--vad <path>` | Silero VAD model (default: beside the recognizer) |
+| `--para <path>` | paragraph model |
+| `--context <a,b,c>` | phrases to favour (names, jargon) |
+| `--beam <n>` | beam width, default 4 (1 = fastest) |
+| `--threads <n>` | worker threads (default: all cores) |
+| `--json` | JSON with word timestamps |
+| `--srt` | SubRip subtitles |
+| `-o, --output <file>` | write to a file instead of stdout |
+| `--list-langs` | list the model’s languages and exit |
+| `-h, --help` | help |
 
 ```bash
-# WAV (run from D:\tinyasr)
-cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en -o ref_tinyasr.txt ref_1089.wav
+CLI=cli/target/release/tinyasr-cli      # add .exe outside Git Bash
 
-# FLAC straight from LibriSpeech
-tinyasr/cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en \
-  LibriSpeech/test-clean/1089/134686/1089-134686-0000.flac
-
-# MP4 video (AAC audio) — the video track is ignored
-tinyasr/cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en some_video.mp4
+$CLI -m models/en-es-it-pt.tzf.gz -l en speech.wav
+$CLI -m models/fr-de.tzf.gz -l fr -o transcript.txt interview.mp3
+$CLI -m models/en-es-it-pt.tzf.gz -l en --srt -o video.srt video.mp4
+$CLI -m models/en-es-it-pt.tzf.gz --auto --json speech.flac
+$CLI -m models/en-es-it-pt.tzf.gz -l en --context "tinyasr,Zipformer" talk.wav
 ```
 
 ## tinyasr-capture
 
-Binary: `cli/target/release/tinyasr-capture.exe` (next to `tinyasr-cli.exe`).
+Records the microphone, or the system mix (loopback), to a WAV file ready for `tinyasr-cli`. Windows only.
 
-Records audio from the microphone or the system mix (loopback, e.g. a YouTube
-video playing in Chrome) into a WAV file that `tinyasr-cli` transcribes
-directly. Uses BASS + BASSWASAPI (WASAPI) — same approach as the whisper-fpc
-project. Requires `bass.dll` and `basswasapi.dll` next to the executable.
+| Option | Description |
+|---|---|
+| `--mic` / `--loopback` | source (default: microphone) |
+| `--list` | list WASAPI devices and exit |
+| `-d, --device <n>` | device index from `--list` |
+| `-s, --seconds <n>` | duration, default 10 (0 = until Ctrl+C) |
+| `-o, --output <file>` | output WAV, default `capture.wav` |
+| `-r, --rate <n>` | sample rate, default 16000 |
 
 ```bash
-# List WASAPI audio devices (find the index of your loopback / mic device)
-cli/target/release/tinyasr-capture.exe --list
+CAP=cli/target/release/tinyasr-capture.exe
 
-# Capture what is playing (system mix), 10 seconds, device 23 = Jabra headset
-cli/target/release/tinyasr-capture.exe --loopback -d 23 -s 10 -o capture.wav
+$CAP --list                                   # find your device index
+$CAP --mic -s 10 -o mic.wav                   # 10 s from the microphone
+$CAP --loopback -d 23 -s 0 -o meeting.wav     # system audio until Ctrl+C
 
-# Capture the microphone instead
-cli/target/release/tinyasr-capture.exe --mic -d 41 -s 10 -o capture.wav
-
-# Record until Ctrl+C
-cli/target/release/tinyasr-capture.exe --loopback -d 23 -s 0 -o capture.wav
-
-# Then transcribe
-cd cli/target/release && ./tinyasr-capture.exe --loopback -d 23 -s 10 -o capture.wav && \
-  ./tinyasr-cli.exe -m ../../tinyasr/models/en-es-it-pt.tzf.gz -l en -o transcript.txt capture.wav
+# record, then transcribe
+$CAP --loopback -d 23 -s 30 -o capture.wav &&
+  cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en capture.wav
 ```
 
-Options:
-
-- `--mic` / `--loopback`  capture source (default: microphone)
-- `--list`                list WASAPI devices and exit
-- `-d, --device N`        device index (from `--list`); default: first enabled device of the wanted kind
-- `-s, --seconds N`       record N seconds (0 = until Ctrl+C, default 10)
-- `-o, --output F`        output WAV (default `capture.wav`)
-- `-r, --rate N`          output sample rate (default 16000, what tinyasr expects)
-
-Notes:
-
-- Loopback captures the mix of one output device only — pick the device that is
-  actually playing (e.g. the Jabra headset, not the Realtek speakers).
-- DRM-protected content cannot be captured (WASAPI limitation).
-- The capture is downmixed to mono and resampled to 16 kHz automatically.
-
-External library: BASS — `tinyasr-capture` uses
-[BASS](https://www.un4seen.com/) (un4seen developments) with its
-[BASS WASAPI](https://www.un4seen.com/basswasapi.html) add-on; the DLLs
-(`bass.dll`, `basswasapi.dll`) must sit next to the executable. Download them
-from <https://www.un4seen.com/>, or take them from the
-[whisper-fpc](https://github.com/erwan2212/whisper-fpc) repository. They are
-loaded dynamically at runtime (`LoadLibrary`), so there are no build-time
-dependencies.
+Device numbers differ between machines (23 is only an example). Loopback records **one** output device, so pick the one that is playing. DRM-protected audio may not be captured.
 
 ## tinyasr-chat
 
-Binary: `cli/target/release/tinyasr-chat.exe` (next to `tinyasr-cli.exe`).
+Transcribes the microphone (or loopback) live and sends each finished sentence to a [llama.cpp](https://github.com/ggml-org/llama.cpp) server (`/v1/chat/completions`). A sentence ends at the model’s end-of-turn signal or after a pause. Replies are printed and the conversation history is kept. Ctrl+C stops. Windows only.
 
-Talk to a local llama-server over your voice: captures the microphone (or the
-system mix / loopback), transcribes live with the tinyasr library, and sends
-each **finished sentence** — detected at the end of a turn (the model's
-end-of-turn head, a ~0.75 s pause, or 3 s of silence) — to the server's
-`/v1/chat/completions` endpoint, printing the reply as soon as it arrives.
-Conversation history is kept (system prompt + last turns), so the model sees
-the chat, not isolated sentences. Capture keeps running while the server is
-thinking; Ctrl+C stops.
+> **⚠️ Security.** The client can run shell commands (`exec_shell_command`, through `cmd /C`) and read files (`read_file`) when the model asks, **without confirmation**. `--no-tools` stops advertising the server’s tools, but the client still executes a tool call if the reply contains one. Use only a server and model you trust, and be careful with `--loopback`: speech in a video or a call becomes a prompt.
+
+| Option | Description |
+|---|---|
+| `-m, --model <path>` | recognizer model, **required** |
+| `--server <url>` | `http://host:port`, required |
+| `-l, --lang <code>` | speech language, default `en` |
+| `--api-key <key>` | sent as `Authorization: Bearer` |
+| `--model-name <name>` | LLM name (default: first model served) |
+| `--system <text>` | system prompt |
+| `--max-history <n>` | turns kept, default 20 |
+| `--no-tools` | do not send tool definitions (see warning) |
+| `--no-send` | transcribe only |
+| `--mic` / `--loopback` | audio source |
+| `--list-devices` | list audio devices |
+| `--list-server-models` | list the server’s models |
+| `-d, --device <n>` | device index |
+| `--beam <n>`, `--threads <n>` | as for `tinyasr-cli` |
 
 ```bash
-# Chat over the microphone with a llama-server on the LAN
-tinyasr/cli/target/release/tinyasr-chat.exe \
-  -m tinyasr/models/en-es-it-pt.tzf.gz -l en \
-  --server http://192.168.1.238:8081
+CHAT=cli/target/release/tinyasr-chat.exe
+M=models/en-es-it-pt.tzf.gz
 
-# With a system prompt and a specific device
- tinyasr-chat.exe -m <model> -l en --server http://192.168.1.238:8081 \
-  --system "You are a concise assistant. Answer briefly." -d 41
+# check the microphone first, nothing is sent
+$CHAT -m $M -l en --server http://localhost:8081 --no-send
 
-# Transcribe only (no sending) — useful to check the mic/device first
-tinyasr-chat.exe -m <model> -l en --server http://x:8081 --no-send
+# voice chat
+$CHAT -m $M -l en --server http://localhost:8081 --no-tools \
+  --system "You are a concise assistant. Answer briefly."
 ```
 
-Options: `-m/--model` (required), `-l/--lang` (default `en`), `--server` (required,
-`http://host:port`), `--api-key` (sent as `Authorization: Bearer <key>` on every request —
-for llama-server started with `--api-key` / `--api-key-file`), `--no-tools` (disable sending
-the server's built-in tools), `--model-name` (llama-server model name sent in the request; if unset,
-the first model served by the server is used automatically — llama.cpp's model router rejects
-requests without an explicit model, so the field is never omitted; the ASR model is never used
-as this name), `--mic`/`--loopback`,
-`--list-devices` (list audio devices), `--list-server-models` (list models the
-llama server serves, via `/v1/models`),
-`-d/--device` (device index; by default an enabled microphone is picked automatically), `--system`,
-`--max-history` (default 20), `--no-send`, `--beam`, `--threads`, `-h/--help`.
+## Web demo
 
-Requires `bass.dll` and `basswasapi.dll` next to the executable (same as
-tinyasr-capture). The recognizer model needs `silero_vad.onnx`(.gz) beside it
-(same as tinyasr-cli).
+<https://erwan2212.github.io/tinyasr/> runs recognition in the browser with WebAssembly: **audio is processed on your device**. Models are downloaded from HuggingFace on first use.
 
-## Reference audio (benchmark)
+- Three sources: transcribe a file, record the microphone, or capture playing audio.
+- Playing audio: in Chrome, tick “Share tab audio” or “Share system audio”. Without an audio track, the page falls back to the microphone.
+- “Save audio” keeps the recorded sound.
+- `?models=<url>` loads models from another location.
+- A service worker enables multi-threading on GitHub Pages (the page reloads once on the first visit).
 
-LibriSpeech `test-clean` (from OpenSLR / huggingface `openslr/librispeech_asr`):
+The page is published from the `gh-pages` branch. To update it, run `web/build.sh`, then copy the `.wasm` files, `index.html` and `sw.js` to that branch.
 
-- Audio: `LibriSpeech/test-clean/<speaker>/<chapter>/<utterance>.flac` (2620 files)
-- Original transcripts: `LibriSpeech/test-clean/<speaker>/<chapter>/<speaker>-<chapter>.trans.txt`
-  (one file per chapter, lines `ID UTTERANCE TEXT`)
+## Comparison with Whisper
 
-The tinyasr CLI reads FLAC directly now (via BASS), so no conversion is
-needed. For the whisper-cli comparison (WAV only) convert first with ffmpeg:
-`ffmpeg -y -i input.flac -ar 16000 -ac 1 input.wav`.
+### Data: LibriSpeech
 
-```
-tinyasr/cli/target/release/tinyasr-cli.exe -m tinyasr/models/en-es-it-pt.tzf.gz -l en \
-  LibriSpeech/test-clean/1089/134686/1089-134686-0000.flac
-```
+Download `test-clean` (2620 utterances) from [OpenSLR 12](https://www.openslr.org/12/), also mirrored on [HuggingFace](https://huggingface.co/datasets/openslr/librispeech_asr). References are in `<speaker>/<chapter>/<speaker>-<chapter>.trans.txt`, one `ID TEXT` line per utterance.
 
-```
-cli/target/release/tinyasr-cli.exe ^
-  -m tinyasr/models/en-es-it-pt.tzf.gz ^
-  -l en ^
-  -o ref_tinyasr.txt ^
-  ref_1089.wav
+### Same file, both engines
+
+Whisper is run with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`whisper-cli`, tested setup: 1.9.4 CUDA, `ggml-medium-q5_0.bin`).
+
+```bash
+F=LibriSpeech/test-clean/1089/134686/1089-134686-0000
+ffmpeg -y -i $F.flac -ar 16000 -ac 1 ref.wav
+
+time cli/target/release/tinyasr-cli.exe \
+  -m models/en-es-it-pt.tzf.gz -l en -o out_tinyasr.txt ref.wav
+
+time whisper-1.9.4-cuda/whisper-cli.exe \
+  -m whisper-1.9.4-cuda/ggml-medium-q5_0.bin -l en -otxt -of out_whisper ref.wav
 ```
 
-## whisper-cli (1.9.4-cuda)
+`-otxt -of out_whisper` writes `out_whisper.txt`. `-osrt`, `-ovtt` and `-ojson` give other formats.
 
-Binary: `whisper-1.9.4-cuda/whisper-cli.exe`, model `whisper-1.9.4-cuda/ggml-medium-q5_0.bin`
+### Word error rate over several files
 
+Save as `wer.py` and run `python wer.py LibriSpeech/test-clean 100` from the repository root (needs `pip install jiwer`). Adjust `CLI` on Linux.
+
+```python
+import pathlib, re, subprocess, sys, time
+import jiwer
+
+CLI = "cli/target/release/tinyasr-cli.exe"
+MODEL = "models/en-es-it-pt.tzf.gz"
+
+def norm(s):
+    return " ".join(re.sub(r"[^a-z0-9' ]", " ", s.lower()).split())
+
+root, limit = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+items = [line.split(" ", 1) + [t.parent]
+         for t in sorted(root.rglob("*.trans.txt"))
+         for line in t.read_text().splitlines()][:limit]
+refs, hyps, start = [], [], time.time()
+for uid, text, folder in items:
+    out = subprocess.run([CLI, "-m", MODEL, "-l", "en", str(folder / f"{uid}.flac")],
+                         capture_output=True, encoding="utf-8", check=True).stdout
+    refs.append(norm(text))
+    hyps.append(norm(out))
+print(f"{len(refs)} files, WER {100 * jiwer.wer(refs, hyps):.2f} %, "
+      f"{time.time() - start:.1f} s")
 ```
-whisper-1.9.4-cuda/whisper-cli.exe ^
-  -m whisper-1.9.4-cuda/ggml-medium-q5_0.bin ^
-  -l en ^
-  -otxt ^
-  -of ref_whisper ^
-  ref_1089.wav
-```
 
-Notes:
+For Whisper, apply the same normalization to its output. The timing includes loading the model for every file.
 
-- `-otxt` writes `<of>.txt`; without it, output only goes to stdout.
-- `-of ref_whisper` produces `ref_whisper.txt`.
-- Other output formats: `-osrt` (subtitles), `-ovtt` (WebVTT), `-ojson` (JSON).
+### Reference figures
 
-## Building
+These WER figures (%, lower is better) come from upstream’s [benchmark.html](benchmark.html), with up to 400 clips per set. They are published by the tinyasr authors and were **not reproduced here**. Whisper medium, used above, is not in that table.
 
-```
-cd cli && cargo build --release
-# binaries: cli/target/release/tinyasr-cli.exe, cli/target/release/tinyasr-capture.exe
-```
+| Set | tinyasr | Whisper Small | Whisper Turbo | Whisper Large v3 |
+|---|---|---|---|---|
+| English, LibriSpeech *other* | 8.30 | 7.02 | 3.63 | 3.34 |
+| English, FLEURS | 7.77 | 6.69 | 4.69 | 4.09 |
+| English, Common Voice | 13.48 | 14.89 | 10.36 | 8.50 |
+| French, FLEURS | 8.82 | 14.42 | 5.46 | 5.50 |
+| French, Common Voice | 13.55 | 20.01 | 10.75 | 10.13 |
 
-The upstream library builds with plain `cargo build --release` (see
-[INTEGRATION.md](INTEGRATION.md) for the C API and integration guide).
+### Takeaways
+
+- **Size:** about 34 MB for a tinyasr pack, against roughly 0.5 GB for Whisper Small, 1.6 GB for Turbo and 3.1 GB for Large v3.
+- **Accuracy:** on these sets, Turbo and Large v3 make fewer errors. Against Small, tinyasr is close in English and clearly better in French.
+- **Use tinyasr** for live or embedded use and modest hardware; **use Whisper** (large models) when accuracy matters most.
+- **Fair comparison:** use the same audio, normalization and hardware. A GPU Whisper timed against a CPU tinyasr does not compare the models alone.
+- LibriSpeech is read, clean speech in `test-clean`: do not extrapolate its results to meetings or noisy audio.
+
+## Differences from upstream
+
+- `cli/`: the three tools above.
+- `web/`: loopback capture, models loaded from HuggingFace, revised interface.
+- `src/model.rs`: `best()` ignores hypotheses that emitted no token, merged with upstream’s `lost_text` fallback. Debug logs: `TINYASR_DEBUG_BEAM=1`, `TINYASR_DEBUG_BEAM_FRAMES=1`.
+
+See [LICENSE](LICENSE) for the licence.

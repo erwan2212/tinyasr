@@ -4,8 +4,8 @@
 // AIFF, ...) are decoded via BASS — the same approach as the whisper-fpc
 // project: BASS_StreamCreateFile decodes the file, a BASSmix mixer forced to
 // 16 kHz mono float down-mixes and resamples, BASS_ChannelGetData drains it.
-// Requires bass.dll + bassmix.dll next to the executable (and bass_aac.dll for
-// AAC/M4A/MP4).
+// Requires bass.dll + bassmix.dll next to the executable (and bass_aac.dll
+// for AAC/M4A/MP4, bassflac.dll for FLAC).
 //
 // Usage:
 //   tinyasr-cli [options] <audio>
@@ -26,7 +26,6 @@
 
 use std::ffi::{c_void, CString};
 use std::io::{Read, Write};
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 fn gunzip_if_needed(path: &Path) -> Result<Vec<u8>, String> {
@@ -133,24 +132,85 @@ fn read_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
 // and runs for WAV without any DLL present; BASS decoding needs them next to
 // the executable: bass.dll, bassmix.dll, and bass_aac.dll for AAC/M4A/MP4.
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn LoadLibraryA(lpLibFileName: *const u8) -> *mut c_void;
-    fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *mut c_void;
+#[cfg(windows)]
+mod os {
+    use std::ffi::{c_char, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    pub const BASS: &str = "bass.dll";
+    pub const MIX: &str = "bassmix.dll";
+    pub const AAC: &str = "bass_aac.dll";
+    pub const FLAC: &str = "bassflac.dll";
+    pub const DEVICE: i32 = -1;
+    pub const PATH_FLAG: u32 = 0x8000_0000; // BASS_UNICODE
+
+    /// NUL-terminated UTF-16 path.
+    pub fn path(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+    pub fn open(p: &Path) -> *mut c_void {
+        unsafe { LoadLibraryW(path(p).as_ptr()) }
+    }
+    pub unsafe fn symbol(h: *mut c_void, name: *const c_char) -> *mut c_void {
+        GetProcAddress(h, name)
+    }
+}
+
+#[cfg(unix)]
+mod os {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "dl")]
+    extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    pub const BASS: &str = "libbass.so";
+    pub const MIX: &str = "libbassmix.so";
+    pub const AAC: &str = "libbass_aac.so";
+    pub const FLAC: &str = "libbassflac.so";
+    pub const DEVICE: i32 = 0; // "no sound": decoding needs no sound card
+    pub const PATH_FLAG: u32 = 0; // paths are plain bytes
+
+    /// NUL-terminated byte path.
+    pub fn path(p: &Path) -> Vec<u8> {
+        p.as_os_str().as_bytes().iter().copied().chain(std::iter::once(0)).collect()
+    }
+    pub fn open(p: &Path) -> *mut c_void {
+        // RTLD_NOW | RTLD_GLOBAL (Linux values): add-ons need libbass symbols.
+        unsafe { dlopen(path(p).as_ptr().cast(), 0x2 | 0x100) }
+    }
+    pub unsafe fn symbol(h: *mut c_void, name: *const c_char) -> *mut c_void {
+        dlsym(h, name)
+    }
+}
+
+/// Directory of the executable, where the BASS libraries are looked up first.
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
 const BASS_STREAM_DECODE: u32 = 0x0020_0000;
 const BASS_SAMPLE_FLOAT: u32 = 0x0000_0100;
-const BASS_UNICODE: u32 = 0x8000_0000;
 const BASS_MIXER_CHAN_DOWNMIX: u32 = 0x0040_0000;
 const BASS_MIXER_CHAN_NORAMPIN: u32 = 0x0080_0000;
 
 type BassInit = unsafe extern "system" fn(i32, u32, u32, *mut c_void, *const c_void) -> i32;
-type StreamCreateFile = unsafe extern "system" fn(u32, *const u16, u64, u64, u32) -> u32;
+type StreamCreateFile = unsafe extern "system" fn(u32, *const c_void, u64, u64, u32) -> u32;
 type ChannelGetData = unsafe extern "system" fn(u32, *mut c_void, u32) -> u32;
 type StreamFree = unsafe extern "system" fn(u32) -> i32;
 type ErrorGetCode = unsafe extern "system" fn() -> i32;
-type PluginLoad = unsafe extern "system" fn(*const u16, u32) -> u32;
+type PluginLoad = unsafe extern "system" fn(*const c_void, u32) -> u32;
 type MixerCreate = unsafe extern "system" fn(u32, u32, u32) -> u32;
 type MixerAddChannel = unsafe extern "system" fn(u32, u32, u32) -> i32;
 
@@ -164,6 +224,7 @@ struct Bass {
     mixer_create: MixerCreate,
     mixer_add_channel: MixerAddChannel,
     aac_plugin_loaded: bool,
+    flac_plugin_loaded: bool,
     initialized: bool,
 }
 
@@ -171,7 +232,7 @@ impl Bass {
     fn load() -> Result<Bass, String> {
         fn sym<T>(h: *mut c_void, n: &str) -> Result<T, String> {
             let n = CString::new(n).unwrap();
-            let p = unsafe { GetProcAddress(h, n.as_ptr() as *const u8) };
+            let p = unsafe { os::symbol(h, n.as_ptr()) };
             if p.is_null() {
                 return Err(format!("BASS library is missing the symbol {n:?}"));
             }
@@ -180,18 +241,16 @@ impl Bass {
             Ok(unsafe { std::mem::transmute_copy(&p) })
         }
         fn load_lib(name: &str) -> Result<*mut c_void, String> {
-            // SAFETY: LoadLibraryA is a plain kernel32 call with a NUL-terminated name.
-            let name = CString::new(name).unwrap();
-            let h = unsafe { LoadLibraryA(name.as_ptr() as *const u8) };
+            // Next to the executable first, then the system search path.
+            let local = exe_dir().map(|d| d.join(name)).filter(|p| p.exists());
+            let h = os::open(local.as_deref().unwrap_or(Path::new(name)));
             if h.is_null() {
-                return Err(format!(
-                    "cannot load {name:?} (copy it next to tinyasr-cli.exe, e.g. from the whisper-fpc project)"
-                ));
+                return Err(format!("cannot load {name} (copy it next to tinyasr-cli; see un4seen.com)"));
             }
             Ok(h)
         }
-        let bass = load_lib("bass.dll")?;
-        let mix = load_lib("bassmix.dll")?;
+        let bass = load_lib(os::BASS)?;
+        let mix = load_lib(os::MIX)?;
         let mut b = Bass {
             init: sym(bass, "BASS_Init")?,
             stream_create_file: sym(bass, "BASS_StreamCreateFile")?,
@@ -202,11 +261,12 @@ impl Bass {
             mixer_create: sym(mix, "BASS_Mixer_StreamCreate")?,
             mixer_add_channel: sym(mix, "BASS_Mixer_StreamAddChannel")?,
             aac_plugin_loaded: false,
+            flac_plugin_loaded: false,
             initialized: false,
         };
         // Initialize BASS (required before creating streams).
         // SAFETY: BASS_Init with NULL window is valid.
-        let r = unsafe { (b.init)(-1, 44100, 0, std::ptr::null_mut(), std::ptr::null()) };
+        let r = unsafe { (b.init)(os::DEVICE, 44100, 0, std::ptr::null_mut(), std::ptr::null()) };
         if r == 0 {
             let code = unsafe { (b.error_get_code)() };
             if code != 14 {
@@ -215,16 +275,17 @@ impl Bass {
             }
         }
         b.initialized = true;
-        // AAC/M4A/MP4 support via the BASS_AAC plugin (optional; other formats
-        // are decoded by BASS core). Look for it next to the executable.
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let plugin = dir.join("bass_aac.dll");
-                if plugin.exists() {
-                    let wide: Vec<u16> = plugin.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-                    // SAFETY: wide is NUL-terminated UTF-16; BASS_PluginLoad is a plain DLL call.
-                    b.aac_plugin_loaded = unsafe { (b.plugin_load)(wide.as_ptr(), BASS_UNICODE) } != 0;
-                }
+        // Optional plugins (other formats are decoded by BASS core). Look for
+        // them next to the executable: BASS_AAC for AAC/M4A/MP4, BASS_FLAC
+        // for FLAC.
+        for (plugin, loaded) in [
+            (os::AAC, &mut b.aac_plugin_loaded),
+            (os::FLAC, &mut b.flac_plugin_loaded),
+        ] {
+            if let Some(plugin) = exe_dir().map(|d| d.join(plugin)).filter(|p| p.exists()) {
+                let name = os::path(&plugin);
+                // SAFETY: name is NUL-terminated in the platform's encoding.
+                *loaded = unsafe { (b.plugin_load)(name.as_ptr().cast(), os::PATH_FLAG) } != 0;
             }
         }
         Ok(b)
@@ -250,13 +311,20 @@ fn read_audio_bass(path: &Path) -> Result<(Vec<f32>, u32), String> {
     let needs_aac = matches!(ext.as_str(), "mp4" | "m4a" | "aac" | "mov");
     if needs_aac && !bass.aac_plugin_loaded {
         return Err(format!(
-            "cannot decode .{ext}: bass_aac.dll was not found next to tinyasr-cli.exe (copy it from the whisper-fpc project)"
+            "cannot decode .{ext}: {} could not be loaded from the folder of tinyasr-cli",
+            os::AAC
         ));
     }
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    if ext == "flac" && !bass.flac_plugin_loaded {
+        return Err(format!(
+            "cannot decode .{ext}: {} could not be loaded from the folder of tinyasr-cli",
+            os::FLAC
+        ));
+    }
+    let name = os::path(path);
     // BASS auto-detects the format from the file content (BASS_UNICODE: wide path).
     // SAFETY: name is NUL-terminated UTF-16.
-    let decoder = unsafe { (bass.stream_create_file)(0, name.as_ptr(), 0, 0, BASS_STREAM_DECODE | BASS_UNICODE) };
+    let decoder = unsafe { (bass.stream_create_file)(0, name.as_ptr().cast(), 0, 0, BASS_STREAM_DECODE | os::PATH_FLAG) };
     if decoder == 0 {
         let code = unsafe { (bass.error_get_code)() };
         return Err(format!("{}: {} (BASS code {code})", path.display(), bass.error(code)));
@@ -388,8 +456,8 @@ fn run() -> Result<(), String> {
                     "tinyasr-cli: transcribe audio files on-device.\n\n\
                      Usage: tinyasr-cli [options] <audio>\n\n\
                      WAV uses the built-in reader; MP3/FLAC/OGG/M4A/MP4/AIFF... are\n\
-                     decoded via BASS (needs bass.dll, bassmix.dll, bass_aac.dll\n\
-                     next to the executable).\n\n\
+                     decoded via BASS (bass, bassmix; bass_aac + bassflac plugins\n\
+                     for AAC/MP4/FLAC: .dll or lib*.so, next to the executable).\n\n\
                      Options:\n\
                      \x20 -m, --model <path>    recognizer model (.tzf/.tzf.gz)      required\n\
                      \x20     --vad <path>      Silero VAD ONNX (.onnx/.onnx.gz)   default: beside model\n\
