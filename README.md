@@ -96,6 +96,19 @@ python say.py --voice 3   # after echoing text into it
   output instead of playing through the speakers, `--ack` (print `done`
   after each line — used by `tinyasr-chat --tts-cmd`).
 
+### Batch scripts (Windows)
+
+`transcribe.bat` and `speak.bat` wrap the pipeline for `cmd.exe`. Run them
+from this folder:
+
+```bat
+rem transcribe an audio file to speech.txt
+transcribe.bat speech.wav
+
+rem transcribe, then speak the result aloud
+speak.bat speech.wav
+```
+
 ### Speak chat replies (`tinyasr-chat --tts-cmd`)
 
 `tinyasr-chat` can speak each reply through a long-lived TTS process. The
