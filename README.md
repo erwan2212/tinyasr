@@ -216,6 +216,11 @@ $CHAT -m $M -l en --server http://localhost:8081 --no-send
 # voice chat
 $CHAT -m $M -l en --server http://localhost:8081 --no-tools \
   --system "You are a concise assistant. Answer briefly."
+
+# voice chat, replies spoken aloud (TTS)
+$CHAT -m $M -l en --server http://localhost:8081 --no-tools \
+  --system "Réponds en une ou deux phrases, sans mise en forme." \
+  --tts-cmd "python ../say.py --lang en --ack"
 ```
 
 ## Web demo
