@@ -344,6 +344,7 @@ fn print_help() {
          \x20     --no-tools          do not send the server's built-in tools\n\
          \x20                         (exec_shell_command, read_file, ...)\n\
          \x20     --max-history <n>   turns kept in context (default 20)\n\
+         \x20 --tts-cmd <command>     speak replies, e.g. \"python ../say.py --lang fr --ack\"\n\
          \x20     --no-send           transcribe only, do not send\n\
          \x20     --beam <n>          beam width (default 4)\n\
          \x20     --threads <n>       worker threads\n\
@@ -903,6 +904,67 @@ fn json_escape(s: &str) -> String {
 }
 
 /// One finished sentence to send to the chat server.
+/// True while the TTS is playing: the capture loop then feeds silence to the
+/// recognizer, so the assistant does not hear (and answer) itself.
+static SPEAKING: AtomicBool = AtomicBool::new(false);
+
+/// A long-running TTS process: one line of text on its stdin per reply, and it
+/// prints one line on stdout when it has finished speaking.
+struct Speaker {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: BufReader<std::process::ChildStdout>,
+}
+
+impl Speaker {
+    fn start(command: &str) -> std::io::Result<Speaker> {
+        use std::process::{Command, Stdio};
+        #[cfg(windows)]
+        let mut c = {
+            use std::os::windows::process::CommandExt;
+            let mut c = Command::new("cmd");
+            c.raw_arg(format!("/S /C \"{command}\""));
+            c
+        };
+        #[cfg(not(windows))]
+        let mut c = {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            c
+        };
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let input = child.stdin.take().expect("piped stdin");
+        let output = BufReader::new(child.stdout.take().expect("piped stdout"));
+        Ok(Speaker { child, input, output })
+    }
+
+    /// Speak `text` and block until playback has finished.
+    fn say(&mut self, text: &str) -> std::io::Result<()> {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        SPEAKING.store(true, Ordering::Relaxed);
+        let result = (|| {
+            writeln!(self.input, "{line}")?;
+            self.input.flush()?;
+            let mut ack = String::new();
+            if self.output.read_line(&mut ack)? == 0 {
+                return Err(std::io::Error::other("the TTS process exited"));
+            }
+            Ok(())
+        })();
+        // let the room echo die out before listening again
+        std::thread::sleep(Duration::from_millis(300));
+        SPEAKING.store(false, Ordering::Relaxed);
+        result
+    }
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 struct Turn {
     text: String,
 }
@@ -922,6 +984,7 @@ fn main() {
     let mut system = String::new();
     let mut max_history: usize = 20;
     let mut send = true;
+    let mut tts_cmd: Option<String> = None;
     let mut beam: Option<usize> = None;
     let mut threads: Option<usize> = None;
 
@@ -960,6 +1023,7 @@ fn main() {
                 std::process::exit(1)
             }),
             "--no-send" => send = false,
+            "--tts-cmd" => tts_cmd = Some(next!("--tts-cmd")),
             "--beam" => beam = Some(next!("--beam").parse().unwrap_or_else(|_| {
                 eprintln!("--beam needs a number");
                 std::process::exit(1)
@@ -1285,9 +1349,16 @@ fn main() {
         String::new()
     };
     if !tools_fragment.is_empty() {
-        println!("server tools enabled (exec_shell_command, read_file, ...) — the model may run commands on the server host");
+        println!("server tools enabled (exec_shell_command, read_file, ...) — the model may run commands on THIS computer");
     }
     let tools_for_chat = tools_fragment.clone();
+    let mut speaker = tts_cmd.and_then(|cmd| match Speaker::start(&cmd) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("cannot start the TTS command: {e}");
+            None
+        }
+    });
     let chat = std::thread::spawn(move || {
         let mut history: Vec<(String, String)> = Vec::new(); // (user, assistant)
         if !send {
@@ -1395,6 +1466,12 @@ fn main() {
             }
             if let Some(reply) = final_reply {
                 chat_print(&chat_out, ansi, &format!("[{}] [llama] {reply}", timestamp()));
+                if let Some(s) = speaker.as_mut() {
+                    if let Err(e) = s.say(&reply) {
+                        chat_print(&chat_out, ansi, &format!("[{}] TTS disabled: {e}", timestamp()));
+                        speaker = None;
+                    }
+                }
                 history.push((text.clone(), reply));
                 if history.len() > max_history {
                     history.drain(0..history.len() - max_history);
@@ -1423,7 +1500,10 @@ fn main() {
             }
             std::mem::take(&mut *buf)
         };
-        let mono = downmix_mono(&raw, chans);
+        let mut mono = downmix_mono(&raw, chans);
+        if SPEAKING.load(Ordering::Relaxed) {
+            mono.fill(0.0);
+        }
         let resampled = resample(&mono, info.freq, tinyasr::SAMPLE_RATE);
         if !resampled.is_empty() {
             if tx.send(resampled).is_err() {

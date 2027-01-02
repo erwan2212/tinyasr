@@ -93,7 +93,27 @@ python ../say.py --lang fr --voice 3   # after echoing text into it
   to the Windows console code page for `cmd.exe` pipes.
 - `say.py` options: `--lang` (TTS language, e.g. `fr`), `--voice` (0–9),
   `--speed`, `--steps` (more = better but slower), `--wav FILE` to write WAV
-  output instead of playing through the speakers.
+  output instead of playing through the speakers, `--ack` (print `done`
+  after each line — used by `tinyasr-chat --tts-cmd`).
+
+### Speak chat replies (`tinyasr-chat --tts-cmd`)
+
+`tinyasr-chat` can speak each reply through a long-lived TTS process. The
+process gets one line of text on stdin per reply and prints one line on
+stdout when it has finished — exactly `say.py --ack`:
+
+```bash
+CHAT=cli/target/release/tinyasr-chat.exe
+
+$CHAT -m models/en-es-it-pt.tzf.gz -l en --server http://localhost:8081 \
+  --no-tools --tts-cmd "python ../say.py --lang fr --ack"
+```
+
+- While the TTS plays, captured audio is zeroed, so the assistant does not
+  hear and answer itself. You cannot interrupt a reply by talking over it.
+- The `--tts-cmd` string runs through `cmd /C` on Windows, `sh -c`
+  elsewhere; adjust the path to wherever `say.py` and the model are.
+- If the TTS process dies, the chat continues without voice.
 
 ## tinyasr-cli
 
@@ -174,6 +194,7 @@ Transcribes the microphone (or loopback) live and sends each finished sentence t
 | `--max-history <n>` | turns kept, default 20 |
 | `--no-tools` | do not send tool definitions (see warning) |
 | `--no-send` | transcribe only |
+| `--tts-cmd <command>` | speak replies through a long-lived TTS process (e.g. `python ../say.py --lang fr --ack`); stdin/stdout line protocol with `--ack` |
 | `--mic` / `--loopback` | audio source |
 | `--list-devices` | list audio devices |
 | `--list-server-models` | list the server’s models |
