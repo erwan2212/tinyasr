@@ -61,9 +61,9 @@ The examples below run from the repository root, in a bash shell such as Git Bas
 ## Speech recognition -> TTS
 
 `tinyasr-cli` output can be piped straight into a text-to-speech tool to
-transcribe an audio file and immediately speak it back. The TTS side
-(`say.py`, Supertonic 3 via sherpa-onnx) lives **outside** this repository,
-at `../say.py`, with the model in `../sherpa-onnx-supertonic-3-tts-int8-2026-05-11/`.
+transcribe an audio file and immediately speak it back. The TTS side is
+`say.py` in this repository (Supertonic 3 via sherpa-onnx); the model goes
+in `../sherpa-onnx-supertonic-3-tts-int8-2026-05-11/`, next to this folder.
 
 TTS setup (run from `..`, the folder that contains this repository):
 
@@ -79,13 +79,13 @@ Then, from the repository root:
 CLI=cli/target/release/tinyasr-cli
 
 # audio file -> text -> voice
-$CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python ../say.py
+$CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python say.py
 
 # write to a WAV file instead of playing
-$CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python ../say.py --wav out.wav
+$CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python say.py --wav out.wav
 
 # another voice
-python ../say.py --voice 3   # after echoing text into it
+python say.py --voice 3   # after echoing text into it
 ```
 
 - `say.py` reads stdin line by line, speaks each line, and loads the
@@ -106,7 +106,7 @@ stdout when it has finished — exactly `say.py --ack`:
 CHAT=cli/target/release/tinyasr-chat.exe
 
 $CHAT -m models/en-es-it-pt.tzf.gz -l en --server http://localhost:8081 \
-  --no-tools --tts-cmd "python ../say.py --lang en --ack"
+  --no-tools --tts-cmd "python say.py --lang en --ack"
 ```
 
 - While the TTS plays, captured audio is zeroed, so the assistant does not
@@ -177,7 +177,7 @@ $CAP --loopback -d 23 -s 30 -o capture.wav &&
 # record, transcribe, then speak the result back (TTS)
 $CAP --mic -s 10 -o capture.wav &&
   cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en capture.wav |
-  python ../say.py
+  python say.py
 ```
 
 Device numbers differ between machines (23 is only an example). Loopback records **one** output device, so pick the one that is playing. DRM-protected audio may not be captured.
@@ -199,7 +199,7 @@ Transcribes the microphone (or loopback) live and sends each finished sentence t
 | `--max-history <n>` | turns kept, default 20 |
 | `--no-tools` | do not send tool definitions (see warning) |
 | `--no-send` | transcribe only |
-| `--tts-cmd <command>` | speak replies through a long-lived TTS process (e.g. `python ../say.py --lang en --ack`); stdin/stdout line protocol with `--ack` |
+| `--tts-cmd <command>` | speak replies through a long-lived TTS process (e.g. `python say.py --lang en --ack`); stdin/stdout line protocol with `--ack` |
 | `--mic` / `--loopback` | audio source |
 | `--list-devices` | list audio devices |
 | `--list-server-models` | list the server’s models |
@@ -220,7 +220,7 @@ $CHAT -m $M -l en --server http://localhost:8081 --no-tools \
 # voice chat, replies spoken aloud (TTS)
 $CHAT -m $M -l en --server http://localhost:8081 --no-tools \
   --system "Answer in one or two short sentences." \
-  --tts-cmd "python ../say.py --lang en --ack"
+  --tts-cmd "python say.py --lang en --ack"
 ```
 
 ## Web demo
