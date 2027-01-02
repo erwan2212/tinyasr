@@ -173,6 +173,11 @@ $CAP --loopback -d 23 -s 0 -o meeting.wav     # system audio until Ctrl+C
 # record, then transcribe
 $CAP --loopback -d 23 -s 30 -o capture.wav &&
   cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en capture.wav
+
+# record, transcribe, then speak the result back (TTS)
+$CAP --mic -s 10 -o capture.wav &&
+  cli/target/release/tinyasr-cli.exe -m models/en-es-it-pt.tzf.gz -l en capture.wav |
+  python ../say.py
 ```
 
 Device numbers differ between machines (23 is only an example). Loopback records **one** output device, so pick the one that is playing. DRM-protected audio may not be captured.
