@@ -84,14 +84,14 @@ $CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python ../say.py
 # write to a WAV file instead of playing
 $CLI -m models/en-es-it-pt.tzf.gz -l en ref_1089.wav | python ../say.py --wav out.wav
 
-# French, another voice
-python ../say.py --lang fr --voice 3   # after echoing text into it
+# another voice
+python ../say.py --voice 3   # after echoing text into it
 ```
 
 - `say.py` reads stdin line by line, speaks each line, and loads the
   Supertonic model once for the whole stream. It decodes UTF-8, falling back
   to the Windows console code page for `cmd.exe` pipes.
-- `say.py` options: `--lang` (TTS language, e.g. `fr`), `--voice` (0–9),
+- `say.py` options: `--lang` (TTS language, default `en`), `--voice` (0–9),
   `--speed`, `--steps` (more = better but slower), `--wav FILE` to write WAV
   output instead of playing through the speakers, `--ack` (print `done`
   after each line — used by `tinyasr-chat --tts-cmd`).
@@ -106,7 +106,7 @@ stdout when it has finished — exactly `say.py --ack`:
 CHAT=cli/target/release/tinyasr-chat.exe
 
 $CHAT -m models/en-es-it-pt.tzf.gz -l en --server http://localhost:8081 \
-  --no-tools --tts-cmd "python ../say.py --lang fr --ack"
+  --no-tools --tts-cmd "python ../say.py --lang en --ack"
 ```
 
 - While the TTS plays, captured audio is zeroed, so the assistant does not
@@ -144,7 +144,7 @@ WAV files are read directly. MP3, FLAC, OGG, AIFF, AAC, M4A and MP4 are decoded 
 CLI=cli/target/release/tinyasr-cli      # add .exe outside Git Bash
 
 $CLI -m models/en-es-it-pt.tzf.gz -l en speech.wav
-$CLI -m models/fr-de.tzf.gz -l fr -o transcript.txt interview.mp3
+$CLI -m models/en-es-it-pt.tzf.gz -l en -o transcript.txt interview.mp3
 $CLI -m models/en-es-it-pt.tzf.gz -l en --srt -o video.srt video.mp4
 $CLI -m models/en-es-it-pt.tzf.gz --auto --json speech.flac
 $CLI -m models/en-es-it-pt.tzf.gz -l en --context "tinyasr,Zipformer" talk.wav
@@ -199,7 +199,7 @@ Transcribes the microphone (or loopback) live and sends each finished sentence t
 | `--max-history <n>` | turns kept, default 20 |
 | `--no-tools` | do not send tool definitions (see warning) |
 | `--no-send` | transcribe only |
-| `--tts-cmd <command>` | speak replies through a long-lived TTS process (e.g. `python ../say.py --lang fr --ack`); stdin/stdout line protocol with `--ack` |
+| `--tts-cmd <command>` | speak replies through a long-lived TTS process (e.g. `python ../say.py --lang en --ack`); stdin/stdout line protocol with `--ack` |
 | `--mic` / `--loopback` | audio source |
 | `--list-devices` | list audio devices |
 | `--list-server-models` | list the server’s models |
@@ -219,7 +219,7 @@ $CHAT -m $M -l en --server http://localhost:8081 --no-tools \
 
 # voice chat, replies spoken aloud (TTS)
 $CHAT -m $M -l en --server http://localhost:8081 --no-tools \
-  --system "Réponds en une ou deux phrases, sans mise en forme." \
+  --system "Answer in one or two short sentences." \
   --tts-cmd "python ../say.py --lang en --ack"
 ```
 
